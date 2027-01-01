@@ -5,11 +5,16 @@ services:
     env_file: .env
     environment:
       - DB_PATH=/data/faucet.db
+      - METRICS_LISTEN_ADDR=${METRICS_LISTEN_ADDR:-0.0.0.0:9108}
     volumes:
       - faucet_data:/data
+      - zingo_data:/data/zingo
     networks:
-      - faucet_internal
-      - mining
+      faucet_internal:
+      mining:
+      monitoring:
+        aliases:
+          - taz-faucet
     # Uncomment for local-only testing behind a host reverse proxy (not needed when using cloudflared sidecar):
     # ports:
     #   - "127.0.0.1:8080:8080"
@@ -27,7 +32,7 @@ services:
     # Shares faucet's loopback network namespace so Cloudflare Tunnel reaches http://127.0.0.1:8080
     # directly without exposing port 8080 on the host network.
     network_mode: "service:faucet"
-    command: tunnel --no-autoupdate run
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 run
     environment:
       - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
     depends_on:
@@ -41,8 +46,9 @@ services:
     image: ${ZALLET_IMAGE:-zodlinc/zallet:v0.1.0-beta.6}
     profiles:
       - zallet
+    command: ["-d", "/var/lib/zallet", "start"]
     volumes:
-      - zallet_data:/srv/zallet
+      - zallet_data:/var/lib/zallet
     networks:
       - faucet_internal
       - mining
@@ -55,7 +61,14 @@ networks:
   mining:
     external: true
     name: ${ZEBRA_NETWORK:-zcash-testnet-miner_mining}
+  # External Prometheus/Grafana monitoring network (internal-only metrics scrape).
+  monitoring:
+    external: true
+    name: ${MONITORING_NETWORK:-monitoring-stack_monitoring}
 
 volumes:
   faucet_data:
   zallet_data:
+  zingo_data:
+    external: true
+    name: ${ZINGO_VOLUME:-taz_faucet_zingo_data}

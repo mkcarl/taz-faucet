@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/taz-faucet/taz-faucet/internal/config"
+	"github.com/taz-faucet/taz-faucet/internal/metrics"
 	"github.com/taz-faucet/taz-faucet/internal/security"
 	"github.com/taz-faucet/taz-faucet/internal/storage"
 	"github.com/taz-faucet/taz-faucet/internal/wallet"
@@ -22,8 +23,9 @@ type ServerDependencies struct {
 	Queue     storage.ClaimQueue
 	Wallet    wallet.WalletClient // Non-nil in --mode=all, nil in --mode=api.
 	Turnstile security.TurnstileVerifier
-	WakeupFn  func()       // Wakes payout worker in --mode=all.
-	Clock     func() int64 // Defaults to time.Now().Unix().
+	Metrics   *metrics.Collector // Optional Prometheus metrics collector.
+	WakeupFn  func()             // Wakes payout worker in --mode=all.
+	Clock     func() int64       // Defaults to time.Now().Unix().
 }
 
 type server struct {
@@ -31,6 +33,7 @@ type server struct {
 	queue               storage.ClaimQueue
 	wallet              wallet.WalletClient
 	turnstile           security.TurnstileVerifier
+	metrics             *metrics.Collector
 	wakeupFn            func()
 	clock               func() int64
 	ipGetLimiter        *security.Limiter
@@ -60,6 +63,7 @@ func NewPublicHandler(deps ServerDependencies) http.Handler {
 		queue:               deps.Queue,
 		wallet:              deps.Wallet,
 		turnstile:           turnstile,
+		metrics:             deps.Metrics,
 		wakeupFn:            deps.WakeupFn,
 		clock:               clock,
 		ipGetLimiter:        security.NewLimiter(5, 30, 10*time.Minute),
@@ -95,7 +99,11 @@ func NewPublicHandler(deps ServerDependencies) http.Handler {
 		}
 	})
 
-	return security.SecurityHeaders(s.cfg.PoWAlgorithm, !s.cfg.TurnstileDisabled)(root)
+	handler := security.SecurityHeaders(s.cfg.PoWAlgorithm, !s.cfg.TurnstileDisabled)(root)
+	if s.metrics != nil {
+		return s.metrics.Middleware(handler)
+	}
+	return handler
 }
 
 func (s *server) wakeup() {
@@ -121,6 +129,11 @@ func (s *server) routeHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) routeAPI(w http.ResponseWriter, r *http.Request) {
+	if s.metrics != nil {
+		if id, ok := security.ClientIdentityFromContext(r.Context()); ok && id.PrimaryIPKey != "" {
+			s.metrics.RecordVisitor(id.PrimaryIPKey, s.clock())
+		}
+	}
 	p := r.URL.Path
 
 	switch {
@@ -321,6 +334,10 @@ func contentTypeForExt(ext string) string {
 		return "application/json; charset=utf-8"
 	case ".svg":
 		return "image/svg+xml"
+	case ".xml":
+		return "application/xml; charset=utf-8"
+	case ".txt":
+		return "text/plain; charset=utf-8"
 	default:
 		return mime.TypeByExtension(ext)
 	}
@@ -332,7 +349,7 @@ func isAssetRequest(cleanedPath string) bool {
 	}
 	ext := strings.ToLower(path.Ext(cleanedPath))
 	switch ext {
-	case ".js", ".mjs", ".css", ".wasm", ".map", ".json", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".txt", ".woff", ".woff2":
+	case ".js", ".mjs", ".css", ".wasm", ".map", ".json", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".txt", ".xml", ".woff", ".woff2":
 		return true
 	default:
 		return false

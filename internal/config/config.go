@@ -25,8 +25,9 @@ const (
 	ModeAPI    = "api"
 	ModeWorker = "worker"
 
-	WalletDriverRPC  = "rpc"
-	WalletDriverMock = "mock"
+	WalletDriverRPC   = "rpc"
+	WalletDriverZingo = "zingo"
+	WalletDriverMock  = "mock"
 
 	PoWAlgorithmSHA256   = "sha256-v1"
 	PoWAlgorithmArgon2id = "argon2id-v1"
@@ -47,6 +48,7 @@ var validMockFaultModes = map[string]struct{}{
 type Config struct {
 	AppMode            string
 	ListenAddr         string
+	MetricsListenAddr  string
 	InternalListenAddr string
 	InternalAuthToken  string
 	DBPath             string
@@ -58,6 +60,9 @@ type Config struct {
 	ZcashRPCPass       string
 	ZcashWalletRPCURL  string
 	ZcashAccount       int64
+	ZingoCLIBin        string
+	ZingoServerURL     string
+	ZingoDataDir       string
 	ShieldedMemo       string
 	ShieldedMemoHex    string
 	ReturnAddress      string
@@ -178,6 +183,13 @@ func LoadWithValidator(getenv func(string) string, args []string, addrValidator 
 		}
 	}
 
+	cfg.MetricsListenAddr = strings.TrimSpace(getenv("METRICS_LISTEN_ADDR"))
+	if cfg.MetricsListenAddr != "" && (mode == ModeAll || mode == ModeAPI) {
+		if err := validateHostPort(cfg.MetricsListenAddr, true); err != nil {
+			return Config{}, fmt.Errorf("invalid METRICS_LISTEN_ADDR %q: %w", cfg.MetricsListenAddr, err)
+		}
+	}
+
 	rawInternal := strings.TrimSpace(getenv("INTERNAL_LISTEN_ADDR"))
 	switch mode {
 	case ModeAPI:
@@ -217,8 +229,8 @@ func LoadWithValidator(getenv func(string) string, args []string, addrValidator 
 	// Wallet & RPC settings.
 	cfg.WalletDriver = getOrDefault(getenv, "WALLET_DRIVER", WalletDriverRPC)
 	if mode == ModeAll || mode == ModeWorker {
-		if cfg.WalletDriver != WalletDriverRPC && cfg.WalletDriver != WalletDriverMock {
-			return Config{}, fmt.Errorf("invalid WALLET_DRIVER %q: must be rpc or mock", cfg.WalletDriver)
+		if cfg.WalletDriver != WalletDriverRPC && cfg.WalletDriver != WalletDriverZingo && cfg.WalletDriver != WalletDriverMock {
+			return Config{}, fmt.Errorf("invalid WALLET_DRIVER %q: must be rpc, zingo, or mock", cfg.WalletDriver)
 		}
 	}
 
@@ -226,6 +238,9 @@ func LoadWithValidator(getenv func(string) string, args []string, addrValidator 
 	cfg.ZcashWalletRPCURL = strings.TrimSpace(getenv("ZCASH_WALLET_RPC_URL"))
 	cfg.ZcashRPCCookieFile = strings.TrimSpace(getenv("ZCASH_RPC_COOKIE_FILE"))
 	cfg.ZcashRPCUser = strings.TrimSpace(getenv("ZCASH_RPC_USER"))
+	cfg.ZingoCLIBin = strings.TrimSpace(getOrDefault(getenv, "ZINGO_CLI_BIN", "/usr/local/bin/zingo-cli"))
+	cfg.ZingoServerURL = strings.TrimSpace(getOrDefault(getenv, "ZINGO_SERVER_URL", "https://testnet.zec.rocks:443"))
+	cfg.ZingoDataDir = strings.TrimSpace(getOrDefault(getenv, "ZINGO_DATA_DIR", "/data/zingo"))
 
 	if (cfg.ZcashRPCUser != "") != (cfg.ZcashRPCPass != "") {
 		return Config{}, errors.New("ZCASH_RPC_USER and ZCASH_RPC_PASS must both be set or both empty")
@@ -244,6 +259,22 @@ func LoadWithValidator(getenv func(string) string, args []string, addrValidator 
 		}
 		if err := validateHTTPURL(cfg.ZcashWalletRPCURL, false); err != nil {
 			return Config{}, fmt.Errorf("invalid ZCASH_WALLET_RPC_URL: %w", err)
+		}
+	}
+
+	if (mode == ModeAll || mode == ModeWorker) && cfg.WalletDriver == WalletDriverZingo {
+		if cfg.ZingoCLIBin == "" {
+			return Config{}, errors.New("ZINGO_CLI_BIN must not be empty when WALLET_DRIVER=zingo")
+		}
+		if cfg.ZingoDataDir == "" {
+			return Config{}, errors.New("ZINGO_DATA_DIR must not be empty when WALLET_DRIVER=zingo")
+		}
+		if err := validateHTTPURL(cfg.ZingoServerURL, true); err != nil {
+			return Config{}, fmt.Errorf("invalid ZINGO_SERVER_URL: %w", err)
+		}
+	} else if cfg.ZingoServerURL != "" {
+		if err := validateHTTPURL(cfg.ZingoServerURL, false); err != nil {
+			return Config{}, fmt.Errorf("invalid ZINGO_SERVER_URL: %w", err)
 		}
 	}
 

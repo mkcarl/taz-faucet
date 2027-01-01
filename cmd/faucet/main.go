@@ -18,6 +18,7 @@ import (
 	"github.com/taz-faucet/taz-faucet/internal/alerts"
 	"github.com/taz-faucet/taz-faucet/internal/api"
 	"github.com/taz-faucet/taz-faucet/internal/config"
+	"github.com/taz-faucet/taz-faucet/internal/metrics"
 	"github.com/taz-faucet/taz-faucet/internal/storage"
 	"github.com/taz-faucet/taz-faucet/internal/wallet"
 	"github.com/taz-faucet/taz-faucet/internal/worker"
@@ -150,10 +151,12 @@ func runModeAll(ctx context.Context, cfg config.Config, workerID string, logger 
 	hb := worker.NewHeartbeat(cfg, store, w, notifier, worker.WithHeartbeatLogger(logger))
 	payoutWorker := worker.NewWorker(cfg, store, w, notifier, workerID, worker.WithLogger(logger))
 
+	collector := metrics.NewCollector()
 	handler := api.NewPublicHandler(api.ServerDependencies{
 		Config:   cfg,
 		Queue:    store,
 		Wallet:   w,
+		Metrics:  collector,
 		WakeupFn: payoutWorker.Notify,
 	})
 
@@ -162,6 +165,26 @@ func runModeAll(ctx context.Context, cfg config.Config, workerID string, logger 
 		return fmt.Errorf("listen %s: %w", cfg.ListenAddr, err)
 	}
 	srv := newHTTPServer(cfg.ListenAddr, handler)
+
+	var metricsSrv *http.Server
+	var metricsErrCh chan error
+	if cfg.MetricsListenAddr != "" {
+		mLn, mErr := net.Listen("tcp", cfg.MetricsListenAddr)
+		if mErr != nil {
+			_ = ln.Close()
+			return fmt.Errorf("listen metrics %s: %w", cfg.MetricsListenAddr, mErr)
+		}
+		metricsSrv = newHTTPServer(cfg.MetricsListenAddr, collector.Handler(cfg, store, nil))
+		metricsErrCh = make(chan error, 1)
+		go func() {
+			if err := metricsSrv.Serve(mLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				metricsErrCh <- err
+			} else {
+				metricsErrCh <- nil
+			}
+		}()
+		logger.Info("metrics server started", "metricsListenAddr", mLn.Addr().String())
+	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
@@ -189,21 +212,35 @@ func runModeAll(ctx context.Context, cfg config.Config, workerID string, logger 
 	logger.Info("taz-faucet started", "mode", cfg.AppMode, "listenAddr", ln.Addr().String(), "walletDriver", cfg.WalletDriver, "powEnabled", cfg.PoWEnabled)
 
 	var serveErr error
+	metricsDone := metricsSrv == nil
 	select {
 	case <-ctx.Done():
 	case err := <-srvErrCh:
 		if err != nil {
 			serveErr = fmt.Errorf("http server error: %w", err)
 		}
+	case err := <-metricsErrCh:
+		metricsDone = true
+		if err != nil {
+			serveErr = fmt.Errorf("metrics server error: %w", err)
+		}
 	}
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
 	_ = srv.Shutdown(shutdownCtx)
+	if metricsSrv != nil {
+		_ = metricsSrv.Shutdown(shutdownCtx)
+	}
 	cancelShutdown()
 
 	if serveErr == nil {
 		if err := <-srvErrCh; err != nil {
 			serveErr = fmt.Errorf("http server error: %w", err)
+		}
+	}
+	if !metricsDone && metricsErrCh != nil {
+		if err := <-metricsErrCh; err != nil && serveErr == nil {
+			serveErr = fmt.Errorf("metrics server error: %w", err)
 		}
 	}
 
@@ -225,10 +262,12 @@ func runModeAPI(ctx context.Context, cfg config.Config, logger *slog.Logger) err
 		_ = store.Close()
 	}()
 
+	collector := metrics.NewCollector()
 	pubHandler := api.NewPublicHandler(api.ServerDependencies{
-		Config: cfg,
-		Queue:  store,
-		Wallet: nil,
+		Config:  cfg,
+		Queue:   store,
+		Wallet:  nil,
+		Metrics: collector,
 	})
 	intHandler := api.NewInternalHandler(store, cfg.InternalAuthToken, nil)
 
@@ -244,6 +283,27 @@ func runModeAPI(ctx context.Context, cfg config.Config, logger *slog.Logger) err
 
 	pubSrv := newHTTPServer(cfg.ListenAddr, pubHandler)
 	intSrv := newHTTPServer(cfg.InternalListenAddr, intHandler)
+
+	var metricsSrv *http.Server
+	var metricsErrCh chan error
+	if cfg.MetricsListenAddr != "" {
+		mLn, mErr := net.Listen("tcp", cfg.MetricsListenAddr)
+		if mErr != nil {
+			_ = pubLn.Close()
+			_ = intLn.Close()
+			return fmt.Errorf("listen metrics %s: %w", cfg.MetricsListenAddr, mErr)
+		}
+		metricsSrv = newHTTPServer(cfg.MetricsListenAddr, collector.Handler(cfg, store, nil))
+		metricsErrCh = make(chan error, 1)
+		go func() {
+			if err := metricsSrv.Serve(mLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				metricsErrCh <- err
+			} else {
+				metricsErrCh <- nil
+			}
+		}()
+		logger.Info("metrics server started", "metricsListenAddr", mLn.Addr().String())
+	}
 
 	pubErrCh := make(chan error, 1)
 	intErrCh := make(chan error, 1)
@@ -267,6 +327,7 @@ func runModeAPI(ctx context.Context, cfg config.Config, logger *slog.Logger) err
 	var serveErr error
 	pubDone := false
 	intDone := false
+	metricsDone := metricsSrv == nil
 	select {
 	case <-ctx.Done():
 	case err := <-pubErrCh:
@@ -278,6 +339,11 @@ func runModeAPI(ctx context.Context, cfg config.Config, logger *slog.Logger) err
 		intDone = true
 		if err != nil {
 			serveErr = fmt.Errorf("internal http server error: %w", err)
+		}
+	case err := <-metricsErrCh:
+		metricsDone = true
+		if err != nil {
+			serveErr = fmt.Errorf("metrics server error: %w", err)
 		}
 	}
 
@@ -292,6 +358,13 @@ func runModeAPI(ctx context.Context, cfg config.Config, logger *slog.Logger) err
 		defer shutWG.Done()
 		_ = intSrv.Shutdown(shutdownCtx)
 	}()
+	if metricsSrv != nil {
+		shutWG.Add(1)
+		go func() {
+			defer shutWG.Done()
+			_ = metricsSrv.Shutdown(shutdownCtx)
+		}()
+	}
 	shutWG.Wait()
 	cancelShutdown()
 
@@ -303,6 +376,11 @@ func runModeAPI(ctx context.Context, cfg config.Config, logger *slog.Logger) err
 	if !intDone {
 		if err := <-intErrCh; err != nil && serveErr == nil {
 			serveErr = fmt.Errorf("internal http server error: %w", err)
+		}
+	}
+	if !metricsDone && metricsErrCh != nil {
+		if err := <-metricsErrCh; err != nil && serveErr == nil {
+			serveErr = fmt.Errorf("metrics server error: %w", err)
 		}
 	}
 	return serveErr
@@ -354,6 +432,12 @@ func buildWalletClient(cfg config.Config) (wallet.WalletClient, error) {
 		client, err := wallet.NewRPCClient(cfg)
 		if err != nil {
 			return nil, fmt.Errorf("create rpc wallet client: %w", err)
+		}
+		return client, nil
+	case config.WalletDriverZingo:
+		client, err := wallet.NewZingoClient(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("create zingo wallet client: %w", err)
 		}
 		return client, nil
 	default:

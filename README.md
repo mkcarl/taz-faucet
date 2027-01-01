@@ -10,7 +10,7 @@ Open-source, self-hosted **Zcash testnet (`TAZ`) shielded faucet** with optional
 ## Highlights
 
 - **Single static binary (`CGO_ENABLED=0`)** embedding the compiled React SPA, Web Workers, and optional Go/WASM Argon2id module via `embed.FS`.
-- **Shielded Orchard payouts** via `zebrad` + `zallet` JSON-RPC (`WALLET_DRIVER=rpc`), plus a built-in deterministic `mock` driver with fault injection for local development and automated testing.
+- **Shielded Orchard payouts** via `zebrad` + `zallet` JSON-RPC (`WALLET_DRIVER=rpc`) or `zingo-cli` + lightwalletd (`WALLET_DRIVER=zingo`), plus a built-in deterministic `mock` driver with fault injection for local development and automated testing.
 - **Pure-Go Zcash testnet address validation:** supports `tm…` (P2PKH), `t2…` (P2SH), `ztestsapling1…` (Sapling), and ZIP-316 Unified Addresses (`utest1…`) with full `F4Jumble⁻¹` decoding and TLV receiver checks; rejects mainnet, regtest, TEX, Sprout, viewing keys, and transparent-only UAs.
 - **Crash-safe payout worker:** sequential lease-fenced state machine (`queued` → `sending` → `sent` / `failed` / `manual_review`), independent heartbeat goroutine, instant channel wakeups, unconfirmed-change requeue, and idle-only `AUTO_SPLIT_NOTES`.
 - **Optional browser Proof-of-Work (`POW_ENABLED`):** supports direct claims (`false`) or Web Worker mining (`true`) with `sha256-v1` (pure-JS) or `argon2id-v1` (memory-hard Go/WASM), server-side time floor, linear reward ramp, `sessionStorage` resume, and IPv6 `/48` aggregate cap.
@@ -113,9 +113,31 @@ Requests missing `CF-Connecting-IP` return `400 invalid_client_ip`; requests fro
 ## Production Deployment (Docker Compose + Cloudflare Tunnel)
 
 `docker-compose.yml` runs:
-- **`faucet`** (`distroless/static-debian12:nonroot`, UID `65532`), mounting named volume `faucet_data:/data`, attached to private bridge `faucet_internal` and external network `${ZEBRA_NETWORK}` (default `zcash-testnet-miner_mining`).
+- **`faucet`** (`gcr.io/distroless/cc-debian12:nonroot`, UID `65532`), bundling `zingo-cli` for optional lightwalletd payouts, mounting named volume `faucet_data:/data` and external volume `${ZINGO_VOLUME:-taz_faucet_zingo_data}:/data/zingo`, attached to private bridge `faucet_internal` and external network `${ZEBRA_NETWORK}` (default `zcash-testnet-miner_mining`).
 - **`cloudflared`** as a dedicated sidecar (`network_mode: "service:faucet"`, no hardcoded `container_name` so it won't collide with other host tunnels).
-- **`zallet`** (`zodlinc/zallet:v0.1.0-beta.6`, behind Compose profile `zallet`), mounting `zallet_data:/srv/zallet`, with zero host ports exposed.
+- **`zallet`** (`zodlinc/zallet:v0.1.0-beta.6`, behind Compose profile `zallet`), mounting `zallet_data:/var/lib/zallet`, with zero host ports exposed.
+
+### Optional: Lightwalletd Wallet (`WALLET_DRIVER=zingo`)
+
+When you want to keep your local `zebrad` untouched (or lack the `indexer` feature required by `zallet-zebra`), build the `zingo-cli` image once via `Dockerfile.zingo` and initialize a dedicated testnet wallet volume against a public lightwalletd (e.g. `https://testnet.zec.rocks:443`):
+
+```bash
+docker build -f Dockerfile.zingo -t taz-faucet-zingo-cli:v9.0.0-rc.0 .
+docker volume create taz_faucet_zingo_data
+```
+
+Set in `.env`:
+
+```dotenv
+WALLET_DRIVER=zingo
+ZINGO_CLI_BIN=/usr/local/bin/zingo-cli
+ZINGO_SERVER_URL=https://testnet.zec.rocks:443
+ZINGO_DATA_DIR=/data/zingo
+ZINGO_VOLUME=taz_faucet_zingo_data
+# Optional: set ZCASH_NODE_RPC_URL to keep using local zebrad for chain tip age checks
+```
+
+Fund the wallet's Unified Address with testnet TAZ, back up the mnemonic outside git, then run `docker compose up -d --build`.
 
 ### Setup Steps
 

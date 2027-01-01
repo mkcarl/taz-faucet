@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -172,6 +173,28 @@ type StatsSnapshot struct {
 	QueuedClaims         int64 `json:"queuedClaims"`
 	SendingClaims        int64 `json:"sendingClaims"`
 	PendingClaims        int64 `json:"pendingClaims"`
+}
+
+// MetricsSnapshot holds privacy-preserving aggregate counts and balances for Prometheus /metrics.
+type MetricsSnapshot struct {
+	ClaimsTotal       map[string]int64
+	Claims24h         map[string]int64
+	Dispensed24hZat   int64
+	DispensedTotalZat int64
+	DailyCapZat       int64
+	RemainingCapZat   int64
+	UniqueClaimers24h int64
+	UniqueMiners24h   int64
+	ActiveSessions    int64
+	SessionsTotal     map[string]int64
+	SharesTotal       int64
+	Shares24h         int64
+	Node              NodeStatus
+}
+
+// MetricsReader provides read-only aggregated stats for the internal Prometheus listener.
+type MetricsReader interface {
+	GetMetricsSnapshot(ctx context.Context, now int64, dailyCapZat int64) (MetricsSnapshot, error)
 }
 
 // DirectClaimParams holds the validated parameters for EnqueueDirectClaim (M1).

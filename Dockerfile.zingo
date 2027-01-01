@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+
+FROM rust:1.99.1-bookworm AS builder
+ARG ZINGOLIB_REF=zingolib_v9.0.0-rc.0
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates git pkg-config libssl-dev protobuf-compiler cmake clang \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN git clone --depth 1 --branch "${ZINGOLIB_REF}" https://github.com/zingolabs/zingolib.git . \
+    && rm -f rust-toolchain.toml
+RUN cargo build --release --package zingolib-cli --no-default-features --features nakednet-test-mode \
+    && ls -la target/release/zingo* \
+    && (cp target/release/zingo-cli /usr/local/bin/zingo-cli 2>/dev/null || cp target/release/zingolib-cli /usr/local/bin/zingo-cli) \
+    && chmod 755 /usr/local/bin/zingo-cli
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bin/zingo-cli /usr/local/bin/zingo-cli
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/zingo-cli"]

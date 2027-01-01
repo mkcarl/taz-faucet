@@ -1,16 +1,39 @@
-# Example zallet.toml for Zcash testnet connected to the shared Zebra container
-# on external Docker network `zcash-testnet-miner_mining`.
+# Example zallet.toml for zodlinc/zallet:v0.1.0-beta.6 on Zcash testnet,
+# connected to the shared Zebra container on `zcash-testnet-miner_mining`.
 #
-# Before starting the `zallet` Compose profile, verify all field names against
-# your pulled image version with:
-#   docker run --rm zodlinc/zallet:v0.1.0-beta.6 example-config
+# Verify schema against your pulled image version with:
+#   docker run --rm zodlinc/zallet:v0.1.0-beta.6 -d /var/lib/zallet example-config \
+#     --this-is-beta-code-and-you-will-need-to-recreate-the-example-later
+
+[builder]
+
+[builder.limits]
 
 [consensus]
 network = "test"
 
+[database]
+
+[external]
+
+[features]
+as_of_version = "0.1.0-beta.6"
+
+[features.deprecated]
+
+[features.experimental]
+
 [indexer]
 # Reaches the existing `zebra` container (ZEBRA_RPC__ENABLE_COOKIE_AUTH=false).
 validator_address = "zebra:18232"
+
+[keystore]
+encryption_identity = "encryption-identity.txt"
+require_backup = true
+
+[note_management]
+min_note_value = 1000000
+target_note_count = 4
 
 [rpc]
 # Bound only inside the private `faucet_internal` Docker bridge (no host ports).
@@ -19,5 +42,7 @@ allow_insecure_remote_bind = true
 
 # Must match ZCASH_RPC_USER and ZCASH_RPC_PASS in .env.
 [[rpc.auth]]
-username = "faucet"
+user = "faucet"
 password = "CHANGE_ME_STRONG_RPC_PASSWORD"
+
+[sync]

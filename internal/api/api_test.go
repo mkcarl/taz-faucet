@@ -324,7 +324,7 @@ func TestHealthzReadyzStatsAndSPA(t *testing.T) {
 	}
 
 	// Missing assets & /api/* & /internal/* must NOT fall back to index.html
-	for _, p := range []string{"/assets/does-not-exist.js", "/missing.wasm", "/missing.css", "/internal/v1/node-status"} {
+	for _, p := range []string{"/assets/does-not-exist.js", "/missing.wasm", "/missing.css", "/missing.xml", "/internal/v1/node-status"} {
 		rec = doReq(t, h, http.MethodGet, p, "", nil, nil)
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("GET %s: got %d, want 404", p, rec.Code)
@@ -333,6 +333,30 @@ func TestHealthzReadyzStatsAndSPA(t *testing.T) {
 	rec = doReq(t, h, http.MethodGet, "/api/unknown", "203.0.113.5", nil, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("GET /api/unknown: got %d, want 404", rec.Code)
+	}
+
+	// SEO static assets served with expected Content-Types when present in DistFS.
+	seoAssets := []struct {
+		path string
+		ct   string
+		body string
+	}{
+		{"/robots.txt", "text/plain", "Sitemap: https://taz-faucet.mkcarl.com/sitemap.xml"},
+		{"/sitemap.xml", "application/xml", "https://taz-faucet.mkcarl.com/"},
+		{"/favicon.svg", "image/svg+xml", "<svg"},
+		{"/og-image.png", "image/png", "PNG"},
+	}
+	for _, a := range seoAssets {
+		rec = doReq(t, h, http.MethodGet, a.path, "", nil, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: got %d, want 200", a.path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, a.ct) {
+			t.Fatalf("GET %s: Content-Type=%q, want substring %q", a.path, ct, a.ct)
+		}
+		if !strings.Contains(rec.Body.String(), a.body) {
+			t.Fatalf("GET %s: body missing %q", a.path, a.body)
+		}
 	}
 
 	// Argon2id CSP includes 'wasm-unsafe-eval'

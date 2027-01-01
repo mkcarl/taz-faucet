@@ -374,6 +374,51 @@ func TestValidationConstraints(t *testing.T) {
 		t.Fatal("expected error when ZCASH_RPC_USER set without ZCASH_RPC_PASS")
 	}
 
+	// Zingo mode loads with defaults and without ZCASH_WALLET_RPC_URL.
+	zEnv := baseValidAllEnv()
+	zEnv["WALLET_DRIVER"] = "zingo"
+	zCfg, err := LoadFromEnv(mapGetenv(zEnv), nil)
+	if err != nil {
+		t.Fatalf("expected valid zingo config, got %v", err)
+	}
+	if zCfg.ZingoCLIBin != "/usr/local/bin/zingo-cli" {
+		t.Fatalf("ZingoCLIBin = %q", zCfg.ZingoCLIBin)
+	}
+	if zCfg.ZingoServerURL != "https://testnet.zec.rocks:443" {
+		t.Fatalf("ZingoServerURL = %q", zCfg.ZingoServerURL)
+	}
+	if zCfg.ZingoDataDir != "/data/zingo" {
+		t.Fatalf("ZingoDataDir = %q", zCfg.ZingoDataDir)
+	}
+
+	zEnv["ZINGO_SERVER_URL"] = "ftp://bad.example:443"
+	if _, err := LoadFromEnv(mapGetenv(zEnv), nil); err == nil {
+		t.Fatal("expected error for invalid ZINGO_SERVER_URL")
+	}
+
+	zEnv["ZINGO_SERVER_URL"] = "https://testnet.zec.rocks:443"
+	zEnv["ZINGO_DATA_DIR"] = "   "
+	if _, err := LoadFromEnv(mapGetenv(zEnv), nil); err == nil {
+		t.Fatal("expected error for whitespace ZINGO_DATA_DIR")
+	}
+
+	zEnv["ZINGO_DATA_DIR"] = "/data/zingo"
+	zEnv["ZINGO_CLI_BIN"] = "   "
+	if _, err := LoadFromEnv(mapGetenv(zEnv), nil); err == nil {
+		t.Fatal("expected error for whitespace ZINGO_CLI_BIN")
+	}
+
+	// Optional ZCASH_NODE_RPC_URL still works in zingo mode, and invalid URL fails.
+	zEnv["ZINGO_CLI_BIN"] = "/usr/local/bin/zingo-cli"
+	zEnv["ZCASH_NODE_RPC_URL"] = "http://zebra:18232"
+	if _, err := LoadFromEnv(mapGetenv(zEnv), nil); err != nil {
+		t.Fatalf("expected valid zingo config with optional ZCASH_NODE_RPC_URL, got %v", err)
+	}
+	zEnv["ZCASH_NODE_RPC_URL"] = "not-a-url"
+	if _, err := LoadFromEnv(mapGetenv(zEnv), nil); err == nil {
+		t.Fatal("expected error for invalid ZCASH_NODE_RPC_URL in zingo mode")
+	}
+
 	// Bad numeric bounds & webhook URL.
 	badCases := []struct {
 		key string

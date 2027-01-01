@@ -447,6 +447,98 @@ func (s *SQLiteStore) GetStatsSnapshot(ctx context.Context, now int64, dailyCapZ
 	return snap, nil
 }
 
+// GetMetricsSnapshot reads aggregated Prometheus metrics from the read-only SQLite pool.
+func (s *SQLiteStore) GetMetricsSnapshot(ctx context.Context, now int64, dailyCapZat int64) (MetricsSnapshot, error) {
+	windowStart := now - rollingWindowSeconds
+	snap := MetricsSnapshot{
+		ClaimsTotal:   make(map[string]int64, 5),
+		Claims24h:     make(map[string]int64, 5),
+		SessionsTotal: make(map[string]int64, 4),
+		DailyCapZat:   dailyCapZat,
+	}
+
+	// Claims by status (all-time and rolling 24h).
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT status, COUNT(*), COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0)
+		FROM claims
+		GROUP BY status
+	`, windowStart)
+	if err != nil {
+		return MetricsSnapshot{}, err
+	}
+	for rows.Next() {
+		var status string
+		var total, recent int64
+		if err := rows.Scan(&status, &total, &recent); err != nil {
+			_ = rows.Close()
+			return MetricsSnapshot{}, err
+		}
+		snap.ClaimsTotal[status] = total
+		snap.Claims24h[status] = recent
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return MetricsSnapshot{}, err
+	}
+	_ = rows.Close()
+
+	// Dispensed amounts & distinct claimers.
+	err = s.reader.QueryRowContext(ctx, `
+		SELECT
+			COALESCE((SELECT SUM(amount_zat) FROM claims WHERE created_at >= ? AND status IN ('queued','sending','sent','manual_review')), 0),
+			COALESCE((SELECT SUM(amount_zat) FROM claims WHERE status = 'sent'), 0),
+			COALESCE((SELECT COUNT(DISTINCT claim_ip_key) FROM claims WHERE created_at >= ? AND claim_ip_key != ''), 0)
+	`, windowStart, windowStart).Scan(&snap.Dispensed24hZat, &snap.DispensedTotalZat, &snap.UniqueClaimers24h)
+	if err != nil {
+		return MetricsSnapshot{}, err
+	}
+	snap.RemainingCapZat = max(int64(0), dailyCapZat-snap.Dispensed24hZat)
+
+	// Sessions by status.
+	sRows, err := s.reader.QueryContext(ctx, `
+		SELECT status, COUNT(*)
+		FROM sessions
+		GROUP BY status
+	`)
+	if err != nil {
+		return MetricsSnapshot{}, err
+	}
+	for sRows.Next() {
+		var status string
+		var total int64
+		if err := sRows.Scan(&status, &total); err != nil {
+			_ = sRows.Close()
+			return MetricsSnapshot{}, err
+		}
+		snap.SessionsTotal[status] = total
+	}
+	if err := sRows.Err(); err != nil {
+		_ = sRows.Close()
+		return MetricsSnapshot{}, err
+	}
+	_ = sRows.Close()
+
+	// Active non-expired sessions, distinct miners 24h, and shares.
+	err = s.reader.QueryRowContext(ctx, `
+		SELECT
+			COALESCE((SELECT COUNT(*) FROM sessions WHERE status = 'active' AND expires_at > ?), 0),
+			COALESCE((SELECT COUNT(DISTINCT start_ip_key) FROM sessions WHERE created_at >= ? AND start_ip_key != ''), 0),
+			COALESCE((SELECT COUNT(*) FROM shares), 0),
+			COALESCE((SELECT COUNT(*) FROM shares WHERE created_at >= ?), 0)
+	`, now, windowStart, windowStart).Scan(&snap.ActiveSessions, &snap.UniqueMiners24h, &snap.SharesTotal, &snap.Shares24h)
+	if err != nil {
+		return MetricsSnapshot{}, err
+	}
+
+	nodeSt, err := s.GetNodeStatus(ctx)
+	if err != nil {
+		return MetricsSnapshot{}, err
+	}
+	snap.Node = nodeSt
+
+	return snap, nil
+}
+
 // GetNodeStatus returns the singleton node_status record via the read-only pool.
 func (s *SQLiteStore) GetNodeStatus(ctx context.Context) (NodeStatus, error) {
 	var st NodeStatus
