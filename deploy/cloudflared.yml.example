@@ -1,0 +1,17 @@
+# Example cloudflared configuration for locally-managed tunnels.
+# When using docker-compose.yml with TUNNEL_TOKEN (remotely-managed tunnel),
+# configure the Public Hostname in Cloudflare Zero Trust to point to:
+#   http://127.0.0.1:8080
+#
+# When running cloudflared with a local credentials file in the same network
+# namespace (network_mode: "service:faucet" or host loopback), use:
+
+tunnel: 00000000-0000-0000-0000-000000000000
+credentials-file: /etc/cloudflared/00000000-0000-0000-0000-000000000000.json
+
+ingress:
+  - hostname: taz-faucet.example.org
+    service: http://127.0.0.1:8080
+    originRequest:
+      noHappyEyeballs: true
+  - service: http_status:404

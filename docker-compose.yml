@@ -1,0 +1,61 @@
+services:
+  faucet:
+    build: .
+    user: "65532:65532"
+    env_file: .env
+    environment:
+      - DB_PATH=/data/faucet.db
+    volumes:
+      - faucet_data:/data
+    networks:
+      - faucet_internal
+      - mining
+    # Uncomment for local-only testing behind a host reverse proxy (not needed when using cloudflared sidecar):
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/faucet", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    # Dedicated Cloudflare Tunnel sidecar (do not set container_name: cloudflared).
+    # Shares faucet's loopback network namespace so Cloudflare Tunnel reaches http://127.0.0.1:8080
+    # directly without exposing port 8080 on the host network.
+    network_mode: "service:faucet"
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      faucet:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Start once zallet.toml and wallet encryption/seed are initialized:
+  #   docker compose --profile zallet up -d
+  zallet:
+    image: ${ZALLET_IMAGE:-zodlinc/zallet:v0.1.0-beta.6}
+    profiles:
+      - zallet
+    volumes:
+      - zallet_data:/srv/zallet
+    networks:
+      - faucet_internal
+      - mining
+    restart: unless-stopped
+
+networks:
+  faucet_internal:
+    driver: bridge
+  # External Docker network hosting an existing Zebra testnet full node (http://zebra:18232).
+  mining:
+    external: true
+    name: ${ZEBRA_NETWORK:-zcash-testnet-miner_mining}
+
+volumes:
+  faucet_data:
+  zallet_data:

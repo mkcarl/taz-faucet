@@ -1,0 +1,16 @@
+bin/
+data/
+backups/
+web/dist/
+web/node_modules/
+web/public/argon2id.wasm
+web/public/wasm_exec.js
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+deploy/zallet.toml
+deploy/cloudflared.yml
+.DS_Store
